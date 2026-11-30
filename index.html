@@ -63,6 +63,7 @@
     </div>
   </section>
 
+  <div class="buyline num" id="buyline"></div>
   <section class="actions" id="actions">
     <button class="btn buy" type="button" data-act="buy25">買 25%</button>
     <button class="btn buy" type="button" data-act="buy50">買 50%</button>
@@ -124,10 +125,10 @@
     <div class="title-badge"><div class="t" id="endTitle"></div><p id="endTitleDesc"></p></div>
     <div class="stats" id="endStats"></div>
     <p class="story" id="endStory"></p>
-    <div class="row2">
-      <button class="btn" type="button" id="shareBtn">分享戰績</button>
-      <button class="btn" type="button" id="saveImgBtn">儲存圖片</button>
-    </div>
+    <button class="thumb" type="button" id="previewBtn" aria-label="預覽分享圖">
+      <img id="thumbImg" alt="分享圖縮圖">
+      <span><b>預覽分享圖</b>看過再分享到 IG、Threads 或 LINE</span>
+    </button>
     <button class="primary" type="button" id="againBtn" style="margin-top:8px">再挑戰一檔</button>
     <div class="links">
       <a href="#" id="shareSiteBtn">把這個遊戲分享給朋友</a>
@@ -135,6 +136,21 @@
       <a href="lookup.html" target="_blank" rel="noopener" data-track="lookup">看懂台股查詢版</a>
     </div>
     <p class="credit">作者：may22</p>
+  </div>
+</div>
+
+<!-- 分享圖預覽 -->
+<div class="modal" id="previewModal" role="dialog" aria-label="分享圖預覽" hidden>
+  <div class="card preview-card">
+    <button class="xbtn" type="button" aria-label="關閉">✕</button>
+    <h2>分享圖預覽</h2>
+    <img class="preview-img" id="previewImg" alt="戰績分享圖">
+    <p class="fine" id="previewHint">4:5 直式，適合 IG 貼文、Threads。手機也可以長按圖片直接儲存。</p>
+    <div class="row2">
+      <button class="btn" type="button" id="shareBtn">📤 分享出去</button>
+      <button class="btn" type="button" id="saveImgBtn">⬇️ 儲存圖片</button>
+    </div>
+    <button class="ghost" type="button" id="copyTextBtn">複製分享文字</button>
   </div>
 </div>
 

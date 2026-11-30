@@ -225,6 +225,10 @@ function render(fresh){
   }
   $('#pos').innerHTML = posHtml;
 
+  const canQ = S.over ? 0 : maxBuyShares();
+  const cashTxt = S.cash >= 0 ? `現金 NT$ ${money(S.cash)}` : `<span class="lev">融資 NT$ ${money(-S.cash)}</span>`;
+  $('#buyline').innerHTML = (canQ > 0 ? `<span>還能買 <b>NT$ ${money(canQ * p)}</b>（約 ${lots(canQ)}）</span>`
+    : `<span>${S.over ? '已結算' : S.mode === 'risk' ? '額度用完了，要先賣才能再買' : '錢都買成股票了，要先賣才能再買'}</span>`) + `<span>${cashTxt}</span>`;
   $('#halfBtn').textContent = S.sh < 0 ? '回補一半' : '賣出一半';
   $('#clearBtn').textContent = S.sh < 0 ? '全部回補' : '全部出清';
   $('#halfBtn').disabled = $('#clearBtn').disabled = !S.sh || S.over;
@@ -415,7 +419,8 @@ function finish(){
   ].map(([k, v]) => `<div class="stat"><b>${v}</b>${k}</div>`).join('');
   $('#endStory').textContent = sc.story || '這段是真實歷史走勢，快訊是依走勢改寫的遊戲劇情。';
   render();
-  setTimeout(() => openModal('endModal'), S.busted ? 700 : 450);
+  prepareCard();
+  setTimeout(() => { $('#toast').className = 'toast'; openModal('endModal'); }, S.busted ? 700 : 450);
 }
 
 /* ============ 分享卡 ============ */
@@ -455,6 +460,21 @@ function wrap(g, text, x, y, maxW, lh){
   g.fillText(line, x, yy);
 }
 const cardBlob = () => new Promise(res => drawCard().toBlob(res, 'image/png'));
+let cardFile = null, cardUrl = '';
+// 結算時先把分享圖畫好：縮圖、預覽都用同一張，分享時不用再等，手機瀏覽器才不會擋掉分享
+async function prepareCard(){
+  cardFile = null;
+  if(cardUrl) URL.revokeObjectURL(cardUrl);
+  const blob = await cardBlob();
+  cardFile = new File([blob], 'stock-survival.png', { type: 'image/png' });
+  cardUrl = URL.createObjectURL(blob);
+  $('#thumbImg').src = cardUrl;
+  $('#previewImg').src = cardUrl;
+}
+function openPreview(){
+  track('preview', lastResult.sc.id);
+  openModal('previewModal');
+}
 function shareText(){
   const r = lastResult;
   return `我在「台股生存戰」操盤 ${r.sc.period}的${r.sc.name}，20 天報酬 ${pctText(r.ret)}，稱號「${r.title}」。你敢來挑戰嗎？`;
@@ -463,18 +483,18 @@ async function shareResult(){
   const url = SITE + '?utm_source=share';
   track('share', 'result');
   try {
-    const blob = await cardBlob();
-    const file = new File([blob], 'stock-survival.png', { type: 'image/png' });
-    if(navigator.canShare && navigator.canShare({ files: [file] })){ await navigator.share({ files: [file], text: shareText() + ' ' + url }); return; }
+    const file = cardFile;
+    if(file && navigator.canShare && navigator.canShare({ files: [file] })){ await navigator.share({ files: [file], text: shareText() + ' ' + url }); return; }
     if(navigator.share){ await navigator.share({ title: '台股生存戰', text: shareText(), url }); return; }
     copy(shareText() + ' ' + url);
   } catch(e){ if(e && e.name === 'AbortError') return; copy(shareText() + ' ' + url); }
 }
 async function saveImage(){
   track('save_image', lastResult.sc.id);
-  const blob = await cardBlob(), a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = 'stock-survival.png'; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  if(!cardFile) await prepareCard();
+  const a = document.createElement('a');
+  a.href = cardUrl; a.download = 'stock-survival.png'; a.click();
+  toast('圖片存好了');
 }
 async function shareSite(e){
   e.preventDefault();
@@ -485,8 +505,8 @@ async function shareSite(e){
     copy(url);
   } catch(err){ if(err && err.name === 'AbortError') return; copy(url); }
 }
-function copy(text){
-  const done = () => toast('網址複製好了，貼給朋友吧');
+function copy(text, msg = '網址複製好了，貼給朋友吧'){
+  const done = () => toast(msg);
   if(navigator.clipboard) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
   function fallback(){
     const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
@@ -539,6 +559,8 @@ function bind(){
   $('#drawerBtn').addEventListener('click', toggleDrawer);
   $$('.tab').forEach(t => t.addEventListener('click', () => { indTab = t.dataset.tab; applyTab(); renderSignals(); }));
   $('#shareBtn').addEventListener('click', shareResult);
+  $('#previewBtn').addEventListener('click', openPreview);
+  $('#copyTextBtn').addEventListener('click', () => { track('share', 'copy_text'); copy(shareText() + ' ' + SITE + '?utm_source=share', '文字複製好了，貼到貼文裡吧'); });
   $('#saveImgBtn').addEventListener('click', saveImage);
   $('#shareSiteBtn').addEventListener('click', shareSite);
   $$('[data-track]').forEach(a => a.addEventListener('click', () => track('link_click', a.dataset.track)));
