@@ -2,33 +2,39 @@
 """
 台股生存戰：產生 scenarios.json
 
+只用 Python 內建的功能，不需要裝任何套件（不需要 pandas，也不需要 yfinance）。
+Windows 的應用程式控制原則常常會擋掉 pandas 的 DLL，所以預設改從 FinMind 抓歷史日線。
+
 用法：
-  pip install yfinance pandas
-  python generate_scenarios.py                     # 用 yfinance 下載清單裡所有劇本
-  python generate_scenarios.py --only 2603-2021-05 # 只重做某一檔
-  python generate_scenarios.py --csv-dir csv       # 不連網，改讀 csv/<代號>.csv（欄位 date,open,high,low,close,volume）
-  python generate_scenarios.py --embed app.js      # 順便把內建劇本寫進 app.js，沒有 scenarios.json 也能玩
+  python generate_scenarios.py --embed app.js        # 抓清單裡所有劇本，並把內建劇本寫進 app.js
+  python generate_scenarios.py --only 2603-2021-05   # 只重做某一檔
+  python generate_scenarios.py --csv-dir csv         # 不連網，改讀 csv/<代號>.csv（欄位 date,open,high,low,close,volume）
+  python generate_scenarios.py --source yfinance     # 想用 yfinance 的話（需要自己裝好 yfinance 和 pandas）
+
+FinMind 沒登入也能用，這份腳本只會發 11 次請求。如果有申請 token，可以設環境變數 FINMIND_TOKEN。
 
 人工微調：
   scenarios.json 裡每則快訊都有 "auto" 欄位。自己改過的快訊把 auto 改成 false，
   之後重跑腳本就不會被蓋掉。劇本的 story（結算揭曉文字）只要不是空字串也會保留。
 """
 import argparse
+import csv
 import json
 import math
 import os
 import random
 import sys
+import time
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta
-
-import pandas as pd
 
 WARMUP = 15   # 開局看得到的歷史天數
 ROUNDS = 20   # 遊戲回合數
 LOOKBACK = 40 # 往前多抓的天數，讓第一天就算得出 20 日均線和 RSI
 
 # 精選劇本：start 是第一個遊戲回合的日期（實際用 >= 這天的第一個交易日）
-# builtin=True 的會被 --embed 寫進 app.js 當離線劇本
+# builtin=True 的會被 --embed 寫進 app.js
 CATALOG = [
     dict(id='2603-2021-05', ticker='2603.TW', name='長榮', start='2021-05-13', type='V 型反轉', builtin=True),
     dict(id='2330-2020-03', ticker='2330.TW', name='台積電', start='2020-03-09', type='高檔崩盤後反彈', builtin=True),
@@ -46,72 +52,121 @@ CATALOG = [
 
 
 # ---------------------------------------------------------------- 下載
-def load_prices(item, csv_dir=None):
+# 每個載入函式都回傳 list[dict]：date(YYYY-MM-DD)、open、high、low、close、volume，依日期由舊到新
+
+def clean(rows):
+    rows = [r for r in rows if r['volume'] > 0 and None not in (r['open'], r['high'], r['low'], r['close'])]
+    return sorted(rows, key=lambda r: r['date'])
+
+
+def load_csv(code, csv_dir):
+    path = os.path.join(csv_dir, f'{code}.csv')
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = [dict(date=x['date'][:10], open=float(x['open']), high=float(x['high']), low=float(x['low']),
+                     close=float(x['close']), volume=float(x['volume'])) for x in csv.DictReader(f)]
+    return clean(rows)
+
+
+def load_finmind(code, start, end):
+    q = dict(dataset='TaiwanStockPrice', data_id=code, start_date=start, end_date=end)
+    token = os.environ.get('FINMIND_TOKEN')
+    if token:
+        q['token'] = token
+    url = 'https://api.finmindtrade.com/api/v4/data?' + urllib.parse.urlencode(q)
+    last_err = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (stock-survival)'})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                d = json.loads(resp.read().decode('utf-8'))
+            if d.get('status') != 200:
+                raise RuntimeError(f'FinMind 回應：{d.get("msg", d.get("status"))}')
+            rows = [dict(date=x['date'], open=x['open'], high=x['max'], low=x['min'],
+                         close=x['close'], volume=x['Trading_Volume']) for x in d.get('data', [])]
+            if not rows:
+                raise RuntimeError(f'{code} 在 {start} 到 {end} 沒有資料')
+            return clean(rows)
+        except Exception as e:  # 失敗就等一下再試一次
+            last_err = e
+            time.sleep(3)
+    raise RuntimeError(f'{code} 抓不到資料：{last_err}')
+
+
+def load_yfinance(ticker, start, end):
+    import yfinance as yf  # 只有選 --source yfinance 才會用到，需要自己裝好 pandas
+    df = yf.download(ticker, start=start, end=end, progress=False, auto_adjust=False)
+    if df.empty:
+        raise RuntimeError(f'{ticker} 抓不到資料')
+    if hasattr(df.columns, 'get_level_values') and df.columns.nlevels > 1:
+        df.columns = df.columns.get_level_values(0)
+    df = df.rename(columns=str.lower)
+    rows = [dict(date=str(ts.date()), open=float(x['open']), high=float(x['high']), low=float(x['low']),
+                 close=float(x['close']), volume=float(x['volume'])) for ts, x in df.iterrows()]
+    return clean(rows)
+
+
+def load_prices(item, source, csv_dir=None):
     code = item['ticker'].split('.')[0]
     if csv_dir:
-        path = os.path.join(csv_dir, f'{code}.csv')
-        df = pd.read_csv(path, parse_dates=['date']).set_index('date')
-    else:
-        import yfinance as yf
-        start = datetime.strptime(item['start'], '%Y-%m-%d').date()
-        df = yf.download(item['ticker'], start=start - timedelta(days=LOOKBACK * 2),
-                         end=start + timedelta(days=ROUNDS * 2 + 10),
-                         progress=False, auto_adjust=False)
-        if df.empty:
-            raise RuntimeError(f'{item["ticker"]} 抓不到資料')
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        df = df.rename(columns=str.lower)[['open', 'high', 'low', 'close', 'volume']]
-    df = df[df['volume'] > 0].dropna()
-    return df
+        return load_csv(code, csv_dir)
+    start = datetime.strptime(item['start'], '%Y-%m-%d').date()
+    a = (start - timedelta(days=LOOKBACK * 2)).isoformat()
+    b = (start + timedelta(days=ROUNDS * 2 + 10)).isoformat()
+    if source == 'yfinance':
+        return load_yfinance(item['ticker'], a, b)
+    rows = load_finmind(code, a, b)
+    time.sleep(1)  # 對免費的服務客氣一點
+    return rows
 
 
 # ---------------------------------------------------------------- 指標
-def add_indicators(df):
-    c = df['close']
-    df['chg'] = c.pct_change() * 100
-    df['ma5'] = c.rolling(5).mean()
-    df['ma20'] = c.rolling(20).mean()
-    df['vol20'] = df['volume'].rolling(20).mean()
+def add_indicators(rows):
+    n_rows = len(rows)
+    closes = [r['close'] for r in rows]
+
+    def mean(vals):
+        return sum(vals) / len(vals)
+
+    for i, r in enumerate(rows):
+        r['chg'] = (closes[i] / closes[i - 1] - 1) * 100 if i > 0 else None
+        r['ma5'] = mean(closes[i - 4:i + 1]) if i >= 4 else None
+        r['ma20'] = mean(closes[i - 19:i + 1]) if i >= 19 else None
+        r['vol20'] = mean([x['volume'] for x in rows[i - 19:i + 1]]) if i >= 19 else None
 
     # KD(9,3,3)：K、D 起始 50，平滑係數 1/3（和前端看懂台股的算法一樣）
-    lo9 = df['low'].rolling(9).min()
-    hi9 = df['high'].rolling(9).max()
-    k_list, d_list, k, d = [], [], 50.0, 50.0
-    for i in range(len(df)):
-        if pd.isna(lo9.iloc[i]):
-            k_list.append(None); d_list.append(None); continue
-        span = hi9.iloc[i] - lo9.iloc[i]
-        rsv = 50.0 if span == 0 else (c.iloc[i] - lo9.iloc[i]) / span * 100
+    k = d = 50.0
+    for i, r in enumerate(rows):
+        if i < 8:
+            r['k'] = r['d'] = None
+            continue
+        w = rows[i - 8:i + 1]
+        hi, lo = max(x['high'] for x in w), min(x['low'] for x in w)
+        rsv = 50.0 if hi == lo else (r['close'] - lo) / (hi - lo) * 100
         k = k * 2 / 3 + rsv / 3
         d = d * 2 / 3 + k / 3
-        k_list.append(k); d_list.append(d)
-    df['k'] = k_list
-    df['d'] = d_list
+        r['k'], r['d'] = k, d
 
     # RSI(14)，Wilder 平滑
-    diff = c.diff()
-    gain = diff.clip(lower=0)
-    loss = -diff.clip(upper=0)
-    rsi = [None] * len(df)
     n = 14
-    if len(df) > n:
-        g = gain.iloc[1:n + 1].mean()
-        l = loss.iloc[1:n + 1].mean()
-        rsi[n] = 100.0 if l == 0 else 100 - 100 / (1 + g / l)
-        for i in range(n + 1, len(df)):
-            g = (g * (n - 1) + gain.iloc[i]) / n
-            l = (l * (n - 1) + loss.iloc[i]) / n
-            rsi[i] = 100.0 if l == 0 else 100 - 100 / (1 + g / l)
-    df['rsi'] = rsi
-    return df
+    for r in rows:
+        r['rsi'] = None
+    if n_rows > n:
+        gain = [0.0] + [max(closes[i] - closes[i - 1], 0) for i in range(1, n_rows)]
+        loss = [0.0] + [max(closes[i - 1] - closes[i], 0) for i in range(1, n_rows)]
+        g, l = mean(gain[1:n + 1]), mean(loss[1:n + 1])
+        rows[n]['rsi'] = 100.0 if l == 0 else 100 - 100 / (1 + g / l)
+        for i in range(n + 1, n_rows):
+            g = (g * (n - 1) + gain[i]) / n
+            l = (l * (n - 1) + loss[i]) / n
+            rows[i]['rsi'] = 100.0 if l == 0 else 100 - 100 / (1 + g / l)
+    return rows
 
 
-def slice_window(df, start):
-    idx = df.index.searchsorted(pd.Timestamp(start))
-    if idx < WARMUP or idx + ROUNDS > len(df):
+def slice_window(rows, start):
+    idx = next((i for i, r in enumerate(rows) if r['date'] >= start), len(rows))
+    if idx < WARMUP or idx + ROUNDS > len(rows):
         raise RuntimeError(f'{start} 前後的交易日不夠（需要前 {WARMUP} 天、後 {ROUNDS} 天）')
-    return df.iloc[idx - WARMUP: idx + ROUNDS].copy()
+    return rows[idx - WARMUP: idx + ROUNDS]
 
 
 # ---------------------------------------------------------------- 籌碼（模擬）
@@ -122,7 +177,7 @@ def simulate_chips(win, seed, traps):
     traps 是會騙人的快訊對應的 K 棒位置，那幾天外資一定站在真實方向，老手才抓得到破綻。
     """
     rnd = random.Random(seed)
-    closes = list(win['close'])
+    closes = [r['close'] for r in win]
     n = len(closes)
 
     def future(i, h):
@@ -177,9 +232,9 @@ def auto_news(win, seed):
     rnd = random.Random(seed)
     news, traps = [], set()
     for i in range(ROUNDS):
-        row = win.iloc[WARMUP + i]
+        row = win[WARMUP + i]
         chg = row['chg']
-        spike = row['volume'] > 2 * row['vol20'] if not pd.isna(row['vol20']) else False
+        spike = row['volume'] > 2 * row['vol20'] if row['vol20'] is not None else False
         big = abs(chg) > 4 or spike
         trap = rnd.random() < (0.4 if big else 0.25)
         up = chg >= 0
@@ -192,7 +247,7 @@ def auto_news(win, seed):
             if trap:
                 traps.add(WARMUP + i - 1)
         icon, tag, title, body = rnd.choice(pool)
-        news.append(dict(day=i + 1, date=str(row.name.date()), icon=icon, tag=tag,
+        news.append(dict(day=i + 1, date=row['date'], icon=icon, tag=tag,
                          title=title, body=body, truth=truth, auto=True))
     return news, traps
 
@@ -204,9 +259,9 @@ def r(v, d=2):
     return round(float(v), d)
 
 
-def build(item, df, old=None):
-    df = add_indicators(df)
-    win = slice_window(df, item['start'])
+def build(item, rows, old=None):
+    rows = add_indicators(rows)
+    win = slice_window(rows, item['start'])
     seed = sum(ord(ch) for ch in item['id'])
     news, traps = auto_news(win, seed)
 
@@ -221,9 +276,9 @@ def build(item, df, old=None):
 
     chips = simulate_chips(win, seed, traps)
     candles = []
-    for (ts, row), ch in zip(win.iterrows(), chips):
+    for row, ch in zip(win, chips):
         candles.append(dict(
-            t=str(ts.date()), o=r(row['open']), h=r(row['high']), l=r(row['low']), c=r(row['close']),
+            t=row['date'], o=r(row['open']), h=r(row['high']), l=r(row['low']), c=r(row['close']),
             v=int(round(row['volume'] / 1000)),  # 張
             chg=r(row['chg']), ma5=r(row['ma5']), ma20=r(row['ma20']),
             k=r(row['k'], 1), d=r(row['d'], 1), rsi=r(row['rsi'], 1),
@@ -241,7 +296,8 @@ def build(item, df, old=None):
 
 
 def embed(app_js, scenarios):
-    with open(app_js, encoding='utf-8') as f:
+    # newline='' 讓換行符號維持原樣，不然在 Windows 上整份 app.js 的換行都會被改掉
+    with open(app_js, encoding='utf-8', newline='') as f:
         src = f.read()
     a, b = '/*BUILTIN_START*/', '/*BUILTIN_END*/'
     if a not in src or b not in src:
@@ -249,7 +305,7 @@ def embed(app_js, scenarios):
     data = json.dumps([s for s in scenarios if s.get('builtin')], ensure_ascii=False, separators=(',', ':'))
     head, rest = src.split(a, 1)
     _, tail = rest.split(b, 1)
-    with open(app_js, 'w', encoding='utf-8') as f:
+    with open(app_js, 'w', encoding='utf-8', newline='') as f:
         f.write(head + a + data + b + tail)
     print(f'已寫入 {app_js} 的內建劇本')
 
@@ -257,6 +313,7 @@ def embed(app_js, scenarios):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default='scenarios.json')
+    ap.add_argument('--source', choices=['finmind', 'yfinance'], default='finmind')
     ap.add_argument('--csv-dir')
     ap.add_argument('--only', nargs='*')
     ap.add_argument('--builtin-only', action='store_true', help='只做 builtin 的劇本')
@@ -275,8 +332,8 @@ def main():
         if args.builtin_only and not item.get('builtin'):
             continue
         try:
-            df = load_prices(item, args.csv_dir)
-            result[item['id']] = build(item, df, old.get(item['id']))
+            rows = load_prices(item, args.source, args.csv_dir)
+            result[item['id']] = build(item, rows, old.get(item['id']))
             print(f'OK  {item["id"]}')
         except Exception as e:  # 一檔失敗不影響其他檔
             print(f'略過 {item["id"]}：{e}')
@@ -284,9 +341,9 @@ def main():
     order = [c['id'] for c in CATALOG]
     scenarios = sorted(result.values(), key=lambda s: order.index(s['id']) if s['id'] in order else 999)
     out = dict(version=1, generated=str(date.today()), scenarios=scenarios)
-    with open(args.out, 'w', encoding='utf-8') as f:
+    with open(args.out, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
-    print(f'共 {len(scenarios)} 組劇本 → {args.out}')
+    print(f'共 {len(scenarios)} 組劇本，已寫入 {args.out}')
     if args.embed:
         embed(args.embed, scenarios)
 

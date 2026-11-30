@@ -34,10 +34,10 @@ stock/
 ## 產生劇本
 
 ```bash
-pip install yfinance pandas
 python generate_scenarios.py --embed app.js
 ```
 
+- 腳本只用 Python 內建的功能，不用裝任何套件。股價預設從 FinMind 抓，因為 Windows 的應用程式控制原則常常會擋掉 pandas。想用 yfinance 的話，自己裝好 yfinance 和 pandas，再加上 `--source yfinance`。
 - 劇本清單在腳本最上面的 `CATALOG`，每組寫股票代號和第一個遊戲回合的日期。腳本會往前多抓資料，算出 MA5、MA20、KD(9,3,3)、RSI(14) 和單日漲跌幅，取 35 個交易日（15 天暖身、20 天遊戲）。
 - 單日漲跌超過 4% 或成交量暴增到 20 日均量兩倍以上的日子，會自動配上比較強烈的快訊。有一部分會刻意寫成反向的假消息。
 - 每則快訊都有 `auto` 欄位。自己手改過的快訊把它改成 `false`，之後重跑就不會被蓋掉。`story`（結算時的揭曉文字）只要有寫也會保留。
@@ -69,6 +69,7 @@ python generate_scenarios.py --embed app.js
 
 ## 更新紀錄
 
+- 2026-11-30：`generate_scenarios.py` 改成不需要 pandas 和 yfinance，預設從 FinMind 抓股價
 - 2026-11-30：結算頁加上「擊敗了幾 % 的操盤手」和最近 5 位操盤手；分享圖改成跟分組求生記一樣的版型；開場加上最近戰績跑馬燈
 - 2026-11-30：操作台上方顯示還能買多少錢、約幾張；結算後可以先預覽分享圖，再選分享、存圖或複製分享文字
 - 2026-11-30：改版成「台股生存戰」遊戲。原本的查詢工具搬到 `lookup.html`
