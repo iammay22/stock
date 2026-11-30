@@ -86,9 +86,12 @@ async function loadScenarios(){
   } catch { /* 用內建劇本 */ }
 }
 function pickScenario(){
+  // 先開沒玩過的；全部玩過之後，從最久沒玩的那一半裡抽
   const played = save.get().played || [];
-  const fresh = POOL.filter(s => !played.slice(-Math.min(3, POOL.length - 1)).includes(s.id));
-  return sample(fresh.length ? fresh : POOL);
+  const fresh = POOL.filter(s => !played.includes(s.id));
+  if(fresh.length) return sample(fresh);
+  const sorted = [...POOL].sort((x, y) => played.lastIndexOf(x.id) - played.lastIndexOf(y.id));
+  return sample(sorted.slice(0, Math.max(1, Math.ceil(sorted.length / 2))));
 }
 
 /* ============ 遊戲狀態 ============ */
@@ -691,7 +694,8 @@ function closeModal(id){
 }
 function showIntro(){
   const b = save.get().best;
-  $('#recordLine').textContent = b ? `你的最佳紀錄：${pctText(b.ret)}（${b.period}的${b.name}・${b.title}）` : '';
+  const done = new Set(save.get().played || []), seen = POOL.filter(x => done.has(x.id)).length;
+  $('#recordLine').textContent = (b ? `最佳紀錄 ${pctText(b.ret)}（${b.title}）・` : '') + `已解鎖 ${seen} / ${POOL.length} 檔`;
   $('#introModal').hidden = false;
   startTicker();
 }
