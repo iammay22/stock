@@ -56,7 +56,9 @@ python generate_scenarios.py --embed app.js
 
 ## 後台
 
-遊戲和查詢工具共用同一個 Apps Script，事件寫在試算表的 `events` 分頁。遊戲新增的事件有 game_start、trade、drawer_open、game_end、share、save_image、link_click。`Code.gs` 這次沒有改，不用重新部署。
+遊戲和查詢工具共用同一個 Apps Script，事件寫在試算表的 `events` 分頁。遊戲新增的事件有 game_start、trade、drawer_open、game_end、preview、share、save_image、link_click。
+
+排名和最近 5 局是 `Code.gs` 的 `doGet?action=board` 從 events 分頁的 game_end 算出來的，只回傳報酬率分布和最近 5 局的稱號、報酬率、劇本、時間。真實玩家不到 30 局時，前端會改跟 400 位模擬玩家比。最近 5 局裡沒玩過的劇本會顯示「神秘股票」，不會爆雷。想確認排名有沒有在算，執行 `testBoard` 看執行紀錄。
 
 之後要改後端的話：
 
@@ -67,6 +69,7 @@ python generate_scenarios.py --embed app.js
 
 ## 更新紀錄
 
+- 2026-11-30：結算頁加上「擊敗了幾 % 的操盤手」和最近 5 位操盤手；分享圖改成跟分組求生記一樣的版型；開場加上最近戰績跑馬燈
 - 2026-11-30：操作台上方顯示還能買多少錢、約幾張；結算後可以先預覽分享圖，再選分享、存圖或複製分享文字
 - 2026-11-30：改版成「台股生存戰」遊戲。原本的查詢工具搬到 `lookup.html`
 - 2026-11-17：個股頁分成基本面、技術面、籌碼面；加入技術指標、波動與可能的價格範圍、三大法人、融資融券、外資持股、漲跌線索、打平價與買入試算

@@ -396,7 +396,7 @@ function finish(){
   const [title, desc] = judge(ret, bh);
   const wr = S.closed ? Math.round(S.wins / S.closed * 100) : null;
   const traps = sc.news.slice(0, S.day).filter(n => n.truth === 'trap').length;
-  lastResult = { sc, ret, bh, title, desc, eq, trades: S.trades.length, wr, busted: S.busted, day: S.day, mode: S.mode };
+  lastResult = { sc, ret, bh, title, desc, eq, trades: S.trades.length, wr, traps, busted: S.busted, day: S.day, mode: S.mode, pct: null, t: Date.now() };
 
   const sv = save.get();
   const best = sv.best && sv.best.ret >= ret ? sv.best : { ret, title, name: sc.name, period: sc.period };
@@ -419,38 +419,201 @@ function finish(){
   ].map(([k, v]) => `<div class="stat"><b>${v}</b>${k}</div>`).join('');
   $('#endStory').textContent = sc.story || '這段是真實歷史走勢，快訊是依走勢改寫的遊戲劇情。';
   render();
-  prepareCard();
+  fillSocial();
   setTimeout(() => { $('#toast').className = 'toast'; openModal('endModal'); }, S.busted ? 700 : 450);
+}
+
+/* ============ 排名與最近 5 局（做法同分組求生記） ============ */
+let board = null, boardAt = 0;
+async function fetchBoard(force){
+  if(!force && board && Date.now() - boardAt < 60000) return board;
+  if(!ENDPOINT) return null;
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
+    const r = await fetch(ENDPOINT + '?action=board&t=' + Date.now(), { signal: ctl.signal, cache: 'no-store' });
+    clearTimeout(t);
+    const d = await r.json();
+    if(d && Array.isArray(d.hist)){ board = d; boardAt = Date.now(); return d; }
+  } catch {}
+  return null;
+}
+// 真實玩家還不到 30 局時，拿模擬玩家當比較基準：每個劇本 80 位亂買亂賣的人
+let SIM = null;
+function simDist(){
+  if(SIM) return SIM;
+  let seed = 22; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const counts = {}; let n = 0;
+  POOL.forEach(sc => {
+    for(let k = 0; k < 80; k++){
+      let cash = START_CASH, sh = 0; const active = .1 + rnd() * .5;
+      for(let d = 0; d < sc.rounds; d++){
+        if(rnd() > active) continue;
+        const p = sc.candles[sc.warmup - 1 + d].c, eq = cash + sh * p, r = rnd();
+        if(r < .5){ const q = Math.floor(Math.min(cash, eq * (r < .2 ? .25 : r < .35 ? .5 : 1)) / (p * (1 + FEE))); cash -= q * p * (1 + FEE); sh += q; }
+        else { const q = r < .75 ? Math.floor(sh / 2) : sh; cash += q * p * (1 - FEE - TAX); sh -= q; }
+      }
+      cash += sh * sc.candles[sc.warmup + sc.rounds - 1].c * (1 - FEE - TAX);
+      const b = Math.round((cash / START_CASH - 1) * 100);
+      counts[b] = (counts[b] || 0) + 1; n++;
+    }
+  });
+  return SIM = { n, sim: true, hist: Object.entries(counts).map(([k, v]) => [+k, v]) };
+}
+async function getDist(){ const d = await fetchBoard(); return d && d.n >= 30 ? d : simDist(); }
+function percentile(ret, d){
+  const b = Math.round(ret); let below = 0, eq = 0;
+  d.hist.forEach(([s, c]) => { if(s < b) below += c; else if(s === b) eq += c; });
+  return Math.min(99, Math.max(1, Math.round((below + eq * .5) / Math.max(1, d.n) * 100)));
+}
+function ago(t){
+  if(!t) return ''; const m = Math.floor((Date.now() - t) / 60000);
+  if(m < 1) return '剛剛'; if(m < 60) return m + ' 分鐘前';
+  const h = Math.floor(m / 60); return h < 24 ? h + ' 小時前' : Math.floor(h / 24) + ' 天前';
+}
+// 沒玩過的劇本不爆雷，只寫「神秘股票」
+function scLabel(id){
+  const sc = POOL.find(s => s.id === id) || BUILTIN.find(s => s.id === id);
+  const played = save.get().played || [];
+  return sc && played.includes(id) ? `${sc.period}的${sc.name}` : '神秘股票';
+}
+const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+function boardRow(r, me){
+  const bg = r.ret > 0 ? 'var(--up)' : r.ret < 0 ? 'var(--down)' : '#4b5563';
+  return `<li class="brow${me ? ' me' : ''}"><span class="r" style="background:${bg}">${pctText(+r.ret, 1)}</span>
+    <span class="bm"><span class="bt">${me ? '<i class="youtag">你</i>' : ''}【${escHtml(r.title || '操盤手')}】</span>
+    <small>${escHtml(me ? `${r.sc.period}的${r.sc.name}` : scLabel(r.id))}${r.mode === 'risk' ? '・槓桿' : ''}</small></span>
+    <span class="ago">${me ? '這一局' : escHtml(ago(r.t))}</span></li>`;
+}
+async function renderBoard(force){
+  const box = $('#boardList');
+  box.innerHTML = '<li class="brow sk"></li><li class="brow sk"></li><li class="brow sk"></li>';
+  const d = await fetchBoard(force), R = lastResult;
+  const mine = { ...R, id: R.sc.id };
+  if(!d){ box.innerHTML = boardRow(mine, true) + '<li class="bempty">暫時看不到其他玩家的成績，等一下再按重新整理。</li>'; return; }
+  let skipped = false; // 自己這局可能已經寫進後台，跳過一次
+  const others = d.recent.filter(r => {
+    if(!skipped && r.id === mine.id && Math.abs(r.ret - R.ret) < .06 && r.title === R.title && Date.now() - r.t < 180000){ skipped = true; return false; }
+    return true;
+  }).slice(0, 5);
+  box.innerHTML = boardRow(mine, true) + (others.length ? others.map(r => boardRow(r, false)).join('') : '<li class="bempty">你是今天第一位操盤手！</li>');
+}
+function countUp(el, to){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){ el.textContent = to; return; }
+  const t0 = performance.now();
+  const step = now => { const k = Math.min(1, (now - t0) / 900); el.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))); if(k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+async function fillSocial(){
+  const R = lastResult;
+  $('#pctNum').textContent = '…'; $('#pctNote').textContent = '排名計算中…';
+  renderBoard();
+  const d = await getDist();
+  if(lastResult !== R) return;
+  R.pct = percentile(R.ret, d);
+  countUp($('#pctNum'), R.pct);
+  $('#pctNote').textContent = d.sim ? `玩家還不夠多，先跟 ${d.n} 位模擬玩家比` : `根據 ${d.n} 局玩家成績`;
+  prepareCard();
+}
+// 開場跑馬燈：最近有人拿到什麼
+let tickerT = null;
+async function startTicker(){
+  clearInterval(tickerT);
+  const el = $('#ticker'), d = await fetchBoard();
+  const items = d ? d.recent : [];
+  if(!items.length){ el.hidden = true; return; }
+  let i = 0;
+  const show = () => {
+    const r = items[i++ % items.length];
+    el.querySelector('.tk-text').textContent = `有人被封為【${r.title}】${pctText(+r.ret, 1)}`;
+    el.querySelector('.tk-ago').textContent = ago(r.t);
+    el.classList.remove('in'); void el.offsetWidth; el.classList.add('in');
+  };
+  el.hidden = false; show();
+  if(items.length > 1) tickerT = setInterval(() => { if($('#introModal').hidden){ clearInterval(tickerT); return; } show(); }, 3200);
 }
 
 /* ============ 分享卡 ============ */
 function drawCard(){
-  const r = lastResult, W = 1080, H = 1350;
+  const R = lastResult, W = 1080, H = 1350;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
-  const font = (w, s) => `${w} ${s}px "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif`;
-  g.fillStyle = '#0D1117'; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#161B22'; roundRect(g, 60, 60, W - 120, H - 120, 36); g.fill();
-  g.textAlign = 'center';
-  g.fillStyle = '#8B949E'; g.font = font(500, 38); g.fillText('台股生存戰：20 日盲測操盤手', W / 2, 160);
-  g.fillStyle = '#E6EDF3'; g.font = font(800, 52); g.fillText(`${r.sc.period}的${r.sc.name}（${r.sc.code}）`, W / 2, 250);
-  g.fillStyle = r.ret >= 0 ? '#EF4444' : '#10B981'; g.font = font(900, 170); g.fillText(pctText(r.ret), W / 2, 450);
-  g.fillStyle = '#8B949E'; g.font = font(500, 36);
-  g.fillText(`抱著不動 ${pctText(r.bh)} ・ ${r.mode === 'risk' ? '槓桿模式' : '普通模式'}`, W / 2, 525);
-  g.fillStyle = '#F5C451'; g.font = font(900, 92); g.fillText(r.title, W / 2, 680);
-  g.fillStyle = '#C9D1D9'; g.font = font(500, 34); wrap(g, r.desc, W / 2, 750, W - 220, 48);
-  // 資產曲線
-  const h = S.eqHist, x0 = 140, x1 = W - 140, y0 = 870, y1 = 1100;
+  const zh = '"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif';
+  const BG = '#0D1117', PANEL = '#161B22', INK = '#E6EDF3', MUTED = '#8B949E', Y = '#F5C451';
+  const UP = '#EF4444', DN = '#10B981', col = v => v > 0 ? UP : v < 0 ? DN : '#4b5563';
+  const box = (x, y, w, h, fill, sh = 10) => { g.fillStyle = '#000'; g.fillRect(x + sh, y + sh, w, h); g.fillStyle = fill; g.fillRect(x, y, w, h); g.lineWidth = 6; g.strokeStyle = INK; g.strokeRect(x + 3, y + 3, w - 6, h - 6); };
+  const txt = (t, x, y, size, w, c, align) => { g.font = `${w} ${size}px ${zh}`; g.fillStyle = c; g.textAlign = align || 'left'; g.fillText(t, x, y); g.textAlign = 'left'; };
+  const lines = (t, maxW) => { const out = []; let l = ''; for(const ch of t){ if(g.measureText(l + ch).width > maxW && l){ out.push(l); l = ch; } else l += ch; } if(l) out.push(l); return out; };
+
+  // 背景格線
+  g.fillStyle = BG; g.fillRect(0, 0, W, H);
+  g.fillStyle = 'rgba(230,237,243,.05)';
+  for(let x = 0; x < W; x += 36) g.fillRect(x, 0, 2, H);
+  for(let y = 0; y < H; y += 36) g.fillRect(0, y, W, 2);
+  box(60, 56, 950, 1220, PANEL);
+
+  // 標題
+  g.font = `900 64px ${zh}`; g.fillStyle = UP; g.fillText('台股生存戰', 109, 151); g.fillStyle = INK; g.fillText('台股生存戰', 104, 146);
+  txt(`20 日盲測操盤手・${R.mode === 'risk' ? '高風險槓桿模式' : '普通模式'}`, 104, 196, 28, 700, MUTED);
+
+  // 左：報酬率方塊
+  box(104, 236, 270, 290, col(R.ret), 8);
+  txt('20 天報酬', 239, 300, 26, 700, '#fff', 'center');
+  const rt = pctText(R.ret, 1);
+  g.font = `900 ${rt.length > 7 ? 54 : 64}px ${zh}`; g.textAlign = 'center'; g.fillStyle = 'rgba(0,0,0,.3)'; g.fillText(rt, 243, 409); g.fillStyle = '#fff'; g.fillText(rt, 239, 405); g.textAlign = 'left';
+  txt(`NT$ ${money(R.eq)}`, 239, 480, 26, 700, '#fff', 'center');
+
+  // 右：稱號印章
+  const rx = 420, rw = 550;
+  txt('你的稱號', rx, 276, 24, 700, MUTED);
+  g.save(); g.translate(rx + 8, 300); g.rotate(-0.035);
+  g.font = `900 54px ${zh}`; const tw = Math.min(rw - 10, g.measureText(`【${R.title}】`).width + 24);
+  g.fillStyle = '#000'; g.fillRect(7, 7, tw, 78);
+  g.fillStyle = Y; g.fillRect(0, 0, tw, 78); g.lineWidth = 5; g.strokeStyle = BG; g.strokeRect(0, 0, tw, 78);
+  g.fillStyle = BG; g.fillText(`【${R.title}】`, 8, 60, tw - 16); g.restore();
+  g.font = `700 26px ${zh}`; lines(R.desc, rw).slice(0, 2).forEach((l, i) => { g.fillStyle = INK; g.fillText(l, rx, 426 + i * 36); });
+
+  // 擊敗幾 %
+  g.fillStyle = INK; g.fillRect(rx, 466, rw, 60);
+  g.font = `900 30px ${zh}`; g.fillStyle = BG; g.fillText('擊敗了', rx + 20, 507);
+  const w1 = g.measureText('擊敗了 ').width; const pt = `${R.pct ?? '?'}%`;
+  g.font = `900 38px ${zh}`; g.fillStyle = UP; g.fillText(pt, rx + 20 + w1, 509);
+  const w2 = g.measureText(pt + ' ').width; g.font = `900 30px ${zh}`; g.fillStyle = BG; g.fillText('的操盤手', rx + 20 + w1 + w2, 507);
+
+  // 揭曉
+  g.fillStyle = INK; g.fillRect(104, 566, 866, 4);
+  txt('揭曉', 104, 614, 30, 900, INK);
+  txt(`抱著不動 ${pctText(R.bh, 1)}`, 970, 614, 24, 700, MUTED, 'right');
+  txt(`${R.sc.period}的${R.sc.name}（${R.sc.code}）`, 104, 666, 36, 900, Y);
+  txt(R.sc.type, 104, 704, 24, 700, MUTED);
+
+  // 資產曲線＋買賣點
+  const h = S.eqHist, x0 = 124, x1 = 950, y0 = 740, y1 = 950;
   const lo = Math.min(...h, START_CASH), hi = Math.max(...h, START_CASH), sp = hi - lo || 1;
-  const X = i => x0 + (h.length < 2 ? 0 : i / (h.length - 1)) * (x1 - x0), Y = v => y1 - (v - lo) / sp * (y1 - y0);
+  const X = i => x0 + i / Math.max(1, S.R) * (x1 - x0), Yv = v => y1 - (v - lo) / sp * (y1 - y0);
   g.strokeStyle = '#2A3240'; g.lineWidth = 2; g.setLineDash([10, 10]);
-  g.beginPath(); g.moveTo(x0, Y(START_CASH)); g.lineTo(x1, Y(START_CASH)); g.stroke(); g.setLineDash([]);
-  g.strokeStyle = r.ret >= 0 ? '#EF4444' : '#10B981'; g.lineWidth = 7; g.lineJoin = 'round';
-  g.beginPath(); h.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke();
-  g.fillStyle = '#8B949E'; g.font = font(500, 30);
-  g.fillText(`交易 ${r.trades} 次 ・ 勝率 ${r.wr == null ? '—' : r.wr + '%'} ・ 最終 NT$ ${money(r.eq)}`, W / 2, 1170);
-  g.font = font(500, 28); g.textAlign = 'left'; g.fillText('iammay22.github.io/stock', 100, H - 100);
-  g.textAlign = 'right'; g.fillText('made by may22', W - 100, H - 100);
+  g.beginPath(); g.moveTo(x0, Yv(START_CASH)); g.lineTo(x1, Yv(START_CASH)); g.stroke(); g.setLineDash([]);
+  txt('本金', x1, Yv(START_CASH) - 10, 20, 700, MUTED, 'right');
+  g.strokeStyle = col(R.ret); g.lineWidth = 7; g.lineJoin = 'round';
+  g.beginPath(); h.forEach((v, i) => i ? g.lineTo(X(i), Yv(v)) : g.moveTo(X(i), Yv(v))); g.stroke();
+  S.trades.forEach(t => {
+    const i = Math.min(t.day, h.length - 1), x = X(i), y = Yv(h[i]);
+    g.fillStyle = t.q > 0 ? UP : DN; g.strokeStyle = INK; g.lineWidth = 3;
+    g.beginPath(); g.arc(x, y, 11, 0, Math.PI * 2); g.fill(); g.stroke();
+  });
+
+  // 三格數據
+  const stats = [['交易次數', `${R.trades} 次`], ['勝率', R.wr == null ? '—' : `${R.wr}%`], ['遇到假消息', `${R.traps} 則`]];
+  stats.forEach(([k, v], i) => {
+    const bx = 104 + i * 296;
+    g.fillStyle = BG; g.fillRect(bx, 1000, 270, 130); g.lineWidth = 4; g.strokeStyle = '#2A3240'; g.strokeRect(bx + 2, 1002, 266, 126);
+    txt(v, bx + 135, 1068, 46, 900, INK, 'center'); txt(k, bx + 135, 1108, 22, 700, MUTED, 'center');
+  });
+
+  // 頁尾
+  g.fillStyle = INK; g.fillRect(104, 1168, 866, 4);
+  txt('你看得出哪些是假消息嗎？來挑戰！', 104, 1218, 30, 900, INK);
+  txt('iammay22.github.io/stock', 104, 1252, 22, 500, MUTED);
+  txt('遊戲設計 may22', 970, 1252, 22, 700, MUTED, 'right');
   return cv;
 }
 function roundRect(g, x, y, w, h, r){ g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
@@ -477,7 +640,7 @@ function openPreview(){
 }
 function shareText(){
   const r = lastResult;
-  return `我在「台股生存戰」操盤 ${r.sc.period}的${r.sc.name}，20 天報酬 ${pctText(r.ret)}，稱號「${r.title}」。你敢來挑戰嗎？`;
+  return `我在《台股生存戰》被封為【${r.title}】，20 天報酬 ${pctText(r.ret)}${r.pct ? `，擊敗了 ${r.pct}% 的操盤手` : ''}！你看得出哪些是假消息嗎？來挑戰 →`;
 }
 async function shareResult(){
   const url = SITE + '?utm_source=share';
@@ -530,6 +693,7 @@ function showIntro(){
   const b = save.get().best;
   $('#recordLine').textContent = b ? `你的最佳紀錄：${pctText(b.ret)}（${b.period}的${b.name}・${b.title}）` : '';
   $('#introModal').hidden = false;
+  startTicker();
 }
 
 /* ============ 事件 ============ */
@@ -560,6 +724,7 @@ function bind(){
   $$('.tab').forEach(t => t.addEventListener('click', () => { indTab = t.dataset.tab; applyTab(); renderSignals(); }));
   $('#shareBtn').addEventListener('click', shareResult);
   $('#previewBtn').addEventListener('click', openPreview);
+  $('#boardRetry').addEventListener('click', () => renderBoard(true));
   $('#copyTextBtn').addEventListener('click', () => { track('share', 'copy_text'); copy(shareText() + ' ' + SITE + '?utm_source=share', '文字複製好了，貼到貼文裡吧'); });
   $('#saveImgBtn').addEventListener('click', saveImage);
   $('#shareSiteBtn').addEventListener('click', shareSite);

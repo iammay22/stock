@@ -6,6 +6,7 @@
  * 1. dailyFetch：每天收盤後抓證交所、櫃買中心的全市場資料，寫進試算表
  * 2. doGet：回答前端的查詢（home、list、stock），個股的歷史與財報向 FinMind 補
  * 3. doPost：收前端的使用紀錄，寫進 events 分頁
+ * 4. doGet?action=board：台股生存戰的報酬率分布與最近 5 局（從 events 的 game_end 算）
  *
  * 第一次使用：在編輯器上方選 setup 按執行，再部署成網頁應用程式。
  * 想確認各來源欄位有沒有改版：執行 testSources，看執行紀錄。
@@ -409,6 +410,7 @@ function doGet(e) {
   try {
     if (p.action === 'home') return json_(cached_('home_' + ver_(), 21600, home_));
     if (p.action === 'list') return json_(cached_('list_' + ver_(), 21600, list_));
+    if (p.action === 'board') return json_(cached_('board', 60, board_));
     if (p.action === 'stock') return json_(stock_(String(p.id || '').toUpperCase().trim()));
     return ContentService.createTextOutput('alive');
   } catch (err) {
@@ -700,9 +702,41 @@ function doPost(e) {
     var d = JSON.parse(e.postData.contents);
     sheet_('events').appendRow([new Date(), String(d.session || '').slice(0, 40), String(d.event || '').slice(0, 40),
       String(d.value || '').slice(0, 80), String(d.device || '').slice(0, 20), String(d.source || '').slice(0, 40)]);
+    if (d.event === 'game_end') CacheService.getScriptCache().remove('board_n'); // 排名馬上更新
   } catch (err) {}
   return ContentService.createTextOutput('ok');
 }
+
+/* ---------- 台股生存戰排名 ---------- */
+
+/**
+ * 只看 events 最後 5000 列裡的 game_end，數值格式是「劇本|模式|報酬率|稱號」。
+ * 對外只回傳報酬率分布（四捨五入到整數 %）和最近 5 局，不回傳 session 等資料。
+ */
+function board_() {
+  var sh = sheet_('events'), last = sh.getLastRow();
+  var out = { ok: true, n: 0, hist: [], recent: [] };
+  if (last < 2) return out;
+  var start = Math.max(2, last - 4999);
+  var vals = sh.getRange(start, 1, last - start + 1, 4).getValues();
+  var counts = {};
+  for (var i = vals.length - 1; i >= 0; i--) {
+    if (vals[i][2] !== 'game_end') continue;
+    var p = String(vals[i][3]).split('|'), ret = Number(p[2]);
+    if (p.length < 4 || isNaN(ret)) continue;
+    var b = Math.round(ret);
+    counts[b] = (counts[b] || 0) + 1;
+    out.n++;
+    if (out.recent.length < 5) {
+      out.recent.push({ t: new Date(vals[i][0]).getTime(), id: p[0], mode: p[1], ret: ret, title: p.slice(3).join('|') });
+    }
+  }
+  out.hist = Object.keys(counts).map(function (k) { return [Number(k), counts[k]]; });
+  return out;
+}
+
+/** 測試：選 testBoard 按「執行」，在執行紀錄看局數和最近 5 局 */
+function testBoard() { Logger.log(JSON.stringify(board_())); }
 
 /* ---------- 安裝與自我檢查 ---------- */
 

@@ -89,6 +89,7 @@
       <button class="mode-opt" type="button" data-mode="normal" aria-pressed="true"><b>普通模式</b><small>只能用現金買，不會破產</small></button>
       <button class="mode-opt risk" type="button" data-mode="risk" aria-pressed="false"><b>高風險槓桿</b><small>可融資到 2.5 倍、可放空，淨值跌破 20 萬就斷頭</small></button>
     </div>
+    <p class="ticker" id="ticker" hidden><span class="tk-text"></span><small class="tk-ago"></small></p>
     <button class="primary" type="button" id="startBtn">開始操盤</button>
     <p class="credit" id="recordLine"></p>
     <p class="credit">作者：may22 ・ <a href="lookup.html" target="_blank" rel="noopener" data-track="lookup">想查真實個股？看懂台股查詢版</a></p>
@@ -122,9 +123,13 @@
     <p class="reveal" id="reveal"></p>
     <div class="big-ret num" id="endRet"></div>
     <p class="vs num" id="endVs"></p>
-    <div class="title-badge"><div class="t" id="endTitle"></div><p id="endTitleDesc"></p></div>
+    <div class="title-badge"><small>你的稱號</small><div class="t" id="endTitle"></div><p id="endTitleDesc"></p></div>
+    <div class="pct"><span>擊敗了</span><b class="num"><span id="pctNum">…</span>%</b><span>的操盤手</span></div>
+    <p class="pct-note" id="pctNote">排名計算中…</p>
     <div class="stats" id="endStats"></div>
     <p class="story" id="endStory"></p>
+    <div class="board-head"><b>最近 5 位操盤手</b><button type="button" id="boardRetry" class="mini">重新整理</button></div>
+    <ul class="board" id="boardList"></ul>
     <button class="thumb" type="button" id="previewBtn" aria-label="預覽分享圖">
       <img id="thumbImg" alt="分享圖縮圖">
       <span><b>預覽分享圖</b>看過再分享到 IG、Threads 或 LINE</span>
