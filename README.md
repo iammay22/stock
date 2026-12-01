@@ -27,7 +27,8 @@ stock/
 ├── generate_scenarios.py   產生劇本的腳本
 ├── og-image.png            連結預覽圖
 ├── lookup.html             舊版「看懂台股」查詢工具
-├── apps-script/Code.gs     後端：查詢工具的資料，加上兩邊共用的使用紀錄
+├── apps-script/game-backend.gs  遊戲後端：使用紀錄和排名，綁在「台股生存戰｜數據後台」試算表
+├── apps-script/Code.gs     查詢工具後端（lookup.html 用）
 └── README.md
 ```
 
@@ -56,19 +57,20 @@ python generate_scenarios.py --embed app.js
 
 ## 後台
 
-遊戲和查詢工具共用同一個 Apps Script，事件寫在試算表的 `events` 分頁。遊戲新增的事件有 game_start、trade、drawer_open、game_end、preview、share、save_image、link_click。
+遊戲有自己的後台試算表「台股生存戰｜數據後台」，事件寫在它的 `events` 分頁；查詢工具 lookup.html 仍用舊的 `Code.gs`。每位玩家的瀏覽器會存一組隨機的匿名訪客代號，用來算玩家人數和每人局數，不含任何個資。遊戲新增的事件有 game_start、trade、drawer_open、game_end、preview、share、save_image、link_click。
 
-排名和最近 5 局是 `Code.gs` 的 `doGet?action=board` 從 events 分頁的 game_end 算出來的，只回傳報酬率分布和最近 5 局的稱號、報酬率、劇本、時間。真實玩家不到 30 局時，前端會改跟 400 位模擬玩家比。最近 5 局裡沒玩過的劇本會顯示「神秘股票」，不會爆雷。想確認排名有沒有在算，執行 `testBoard` 看執行紀錄。
+排名和最近 5 局是 `game-backend.gs` 的 `doGet?action=board` 從 events 分頁的 game_end 算出來的，只回傳報酬率分布和最近 5 局的稱號、報酬率、劇本、時間。真實玩家不到 30 局時，前端會改跟 400 位模擬玩家比。最近 5 局裡沒玩過的劇本會顯示「神秘股票」，不會爆雷。想確認排名有沒有在算，執行 `testBoard` 看執行紀錄。
 
 之後要改後端的話：
 
-1. 把 `apps-script/Code.gs` 整份貼進試算表的 Apps Script，存檔。
+1. 把 `apps-script/game-backend.gs` 整份貼進遊戲後台試算表的 Apps Script，存檔。
 2. 「部署」→「管理部署作業」→ 編輯 → 版本選「新版本」→ 部署。網址不會變。
 
 想確認證交所、櫃買中心的欄位有沒有改版，就執行 `testSources` 看執行紀錄。
 
 ## 更新紀錄
 
+- 2026-12-01：遊戲改用獨立的後台試算表（含數據總覽、每日趨勢、遊玩分析），新增匿名訪客代號，舊紀錄已搬過去
 - 2026-11-30：劇本從 5 組增加到 11 組，新增的 6 組也改成手寫快訊和揭曉文字
 - 2026-11-30：`generate_scenarios.py` 改成不需要 pandas 和 yfinance，預設從 FinMind 抓股價
 - 2026-11-30：結算頁加上「擊敗了幾 % 的操盤手」和最近 5 位操盤手；分享圖改成跟分組求生記一樣的版型；開場加上最近戰績跑馬燈

@@ -8,7 +8,7 @@ const BUILTIN = /*BUILTIN_START*/[{"id":"2603-2021-05","code":"2603","name":"長
 
 /* ============ 設定 ============ */
 // 沿用看懂台股的 Apps Script，事件會寫進同一份試算表的 events 分頁
-const ENDPOINT = 'https://script.google.com/macros/s/AKfycbxFJnZeocVet7lv2QXI2MjF20qTH_7CmYzlgpT5VSCe6FTNj2Jjbt7SiQWl6VSIs5Ci/exec';
+const ENDPOINT = 'https://script.google.com/macros/s/AKfycbxMdfN1gZG5X_kQO5MFWVQQRgVL3ffoXc-heq3dsI-NvRW0crGZgjTJnEJTu8pAUuI/exec';
 const SITE = 'https://iammay22.github.io/stock/';
 const SAVE_KEY = 'stock-save-v1';
 const START_CASH = 1_000_000;
@@ -39,9 +39,17 @@ function sessionId(){
     return s;
   } catch { return 'nosession'; }
 }
+/* 匿名訪客代號：隨機產生、只存在這個瀏覽器，用來算有幾個人玩、每人玩幾局，不含任何個資 */
+function visitorId(){
+  try {
+    let v = localStorage.getItem('stock-vid');
+    if(!v){ v = 'v' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); localStorage.setItem('stock-vid', v); }
+    return v;
+  } catch { return ''; }
+}
 function track(event, value = ''){
   if(!ENDPOINT) return;
-  const body = JSON.stringify({ event, value: String(value), session: sessionId(),
+  const body = JSON.stringify({ event, value: String(value), session: sessionId(), vid: visitorId(),
     device: innerWidth < 700 ? 'mobile' : 'desktop',
     source: new URLSearchParams(location.search).get('utm_source') || '' });
   try { navigator.sendBeacon ? navigator.sendBeacon(ENDPOINT, body) : fetch(ENDPOINT, { method: 'POST', mode: 'no-cors', body }); } catch {}
@@ -758,5 +766,5 @@ function updateSoundBtn(){ $('#soundBtn').textContent = sfx.on ? '🔊' : '🔇'
   // 開場前先放一局在背景，畫面不會空空的
   newGame(true);
   showIntro();
-  track('start');
+  track('game_open');
 })();
