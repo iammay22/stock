@@ -18,16 +18,16 @@ FinMind 沒登入也能用，這份腳本只會發 11 次請求。如果有申�
   之後重跑腳本就不會被蓋掉。劇本的 story（結算揭曉文字）只要不是空字串也會保留。
 """
 import argparse
-import csv
 import json
 import math
 import os
 import random
 import sys
 import time
-import urllib.parse
-import urllib.request
 from datetime import date, datetime, timedelta
+
+from stocklab import indicators as ind
+from stocklab.prices import load_csv, load_finmind, load_yfinance
 
 WARMUP = 15   # 開局看得到的歷史天數
 ROUNDS = 20   # 遊戲回合數
@@ -51,59 +51,7 @@ CATALOG = [
 ]
 
 
-# ---------------------------------------------------------------- 下載
-# 每個載入函式都回傳 list[dict]：date(YYYY-MM-DD)、open、high、low、close、volume，依日期由舊到新
-
-def clean(rows):
-    rows = [r for r in rows if r['volume'] > 0 and None not in (r['open'], r['high'], r['low'], r['close'])]
-    return sorted(rows, key=lambda r: r['date'])
-
-
-def load_csv(code, csv_dir):
-    path = os.path.join(csv_dir, f'{code}.csv')
-    with open(path, encoding='utf-8-sig', newline='') as f:
-        rows = [dict(date=x['date'][:10], open=float(x['open']), high=float(x['high']), low=float(x['low']),
-                     close=float(x['close']), volume=float(x['volume'])) for x in csv.DictReader(f)]
-    return clean(rows)
-
-
-def load_finmind(code, start, end):
-    q = dict(dataset='TaiwanStockPrice', data_id=code, start_date=start, end_date=end)
-    token = os.environ.get('FINMIND_TOKEN')
-    if token:
-        q['token'] = token
-    url = 'https://api.finmindtrade.com/api/v4/data?' + urllib.parse.urlencode(q)
-    last_err = None
-    for attempt in range(2):
-        try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (stock-survival)'})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                d = json.loads(resp.read().decode('utf-8'))
-            if d.get('status') != 200:
-                raise RuntimeError(f'FinMind 回應：{d.get("msg", d.get("status"))}')
-            rows = [dict(date=x['date'], open=x['open'], high=x['max'], low=x['min'],
-                         close=x['close'], volume=x['Trading_Volume']) for x in d.get('data', [])]
-            if not rows:
-                raise RuntimeError(f'{code} 在 {start} 到 {end} 沒有資料')
-            return clean(rows)
-        except Exception as e:  # 失敗就等一下再試一次
-            last_err = e
-            time.sleep(3)
-    raise RuntimeError(f'{code} 抓不到資料：{last_err}')
-
-
-def load_yfinance(ticker, start, end):
-    import yfinance as yf  # 只有選 --source yfinance 才會用到，需要自己裝好 pandas
-    df = yf.download(ticker, start=start, end=end, progress=False, auto_adjust=False)
-    if df.empty:
-        raise RuntimeError(f'{ticker} 抓不到資料')
-    if hasattr(df.columns, 'get_level_values') and df.columns.nlevels > 1:
-        df.columns = df.columns.get_level_values(0)
-    df = df.rename(columns=str.lower)
-    rows = [dict(date=str(ts.date()), open=float(x['open']), high=float(x['high']), low=float(x['low']),
-                 close=float(x['close']), volume=float(x['volume'])) for ts, x in df.iterrows()]
-    return clean(rows)
-
+# 下載股價的函式在 stocklab/prices.py
 
 def load_prices(item, source, csv_dir=None):
     code = item['ticker'].split('.')[0]
@@ -121,44 +69,19 @@ def load_prices(item, source, csv_dir=None):
 
 # ---------------------------------------------------------------- 指標
 def add_indicators(rows):
-    n_rows = len(rows)
+    """指標的算法都在 stocklab/indicators.py，這裡只負責把結果填回每一天。"""
     closes = [r['close'] for r in rows]
-
-    def mean(vals):
-        return sum(vals) / len(vals)
-
+    highs = [r['high'] for r in rows]
+    lows = [r['low'] for r in rows]
+    vols = [r['volume'] for r in rows]
+    cols = dict(
+        chg=ind.pct_change(closes), ma5=ind.sma(closes, 5), ma20=ind.sma(closes, 20),
+        vol20=ind.sma(vols, 20), rsi=ind.rsi(closes, 14),
+    )
+    cols['k'], cols['d'] = ind.kd(highs, lows, closes, 9)
     for i, r in enumerate(rows):
-        r['chg'] = (closes[i] / closes[i - 1] - 1) * 100 if i > 0 else None
-        r['ma5'] = mean(closes[i - 4:i + 1]) if i >= 4 else None
-        r['ma20'] = mean(closes[i - 19:i + 1]) if i >= 19 else None
-        r['vol20'] = mean([x['volume'] for x in rows[i - 19:i + 1]]) if i >= 19 else None
-
-    # KD(9,3,3)：K、D 起始 50，平滑係數 1/3（和前端看懂台股的算法一樣）
-    k = d = 50.0
-    for i, r in enumerate(rows):
-        if i < 8:
-            r['k'] = r['d'] = None
-            continue
-        w = rows[i - 8:i + 1]
-        hi, lo = max(x['high'] for x in w), min(x['low'] for x in w)
-        rsv = 50.0 if hi == lo else (r['close'] - lo) / (hi - lo) * 100
-        k = k * 2 / 3 + rsv / 3
-        d = d * 2 / 3 + k / 3
-        r['k'], r['d'] = k, d
-
-    # RSI(14)，Wilder 平滑
-    n = 14
-    for r in rows:
-        r['rsi'] = None
-    if n_rows > n:
-        gain = [0.0] + [max(closes[i] - closes[i - 1], 0) for i in range(1, n_rows)]
-        loss = [0.0] + [max(closes[i - 1] - closes[i], 0) for i in range(1, n_rows)]
-        g, l = mean(gain[1:n + 1]), mean(loss[1:n + 1])
-        rows[n]['rsi'] = 100.0 if l == 0 else 100 - 100 / (1 + g / l)
-        for i in range(n + 1, n_rows):
-            g = (g * (n - 1) + gain[i]) / n
-            l = (l * (n - 1) + loss[i]) / n
-            rows[i]['rsi'] = 100.0 if l == 0 else 100 - 100 / (1 + g / l)
+        for name, series in cols.items():
+            r[name] = series[i]
     return rows
 
 

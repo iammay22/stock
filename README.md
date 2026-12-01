@@ -12,6 +12,7 @@
 - 成交價是畫面上最後一根 K 棒的收盤價。手續費 0.1425%（最低 20 元），賣出加收 0.3% 證交稅。
 - 普通模式只能用現金買。高風險槓桿模式可以買到淨值的 2.5 倍，也能融券放空，但淨值跌破 20 萬就斷頭，遊戲提早結束。
 - 「📊 展開技術指標與籌碼」會多顯示 KD、RSI 和外資、投信的連買連賣天數。快訊是假利多或假利空的那幾天，外資的方向一定是對的，老手可以靠這個抓破綻。
+- 結算頁會列出五個電腦對手在同一段行情的成績，告訴你贏過幾成亂按的猴子，還有偷看明天漲跌的作弊仔最多能賺多少。
 - 最後一天會自動平倉結算，依報酬率、勝率、All-in 次數、追高殺低次數給稱號，可以分享戰績卡或存成圖片。
 
 價格是真實歷史資料。快訊是依照當時的走勢改寫的遊戲劇情，法人籌碼是模擬的，兩者都不是真實新聞。戰績只存在你自己的瀏覽器裡。
@@ -24,13 +25,45 @@ stock/
 ├── style.css
 ├── app.js                  遊戲邏輯，最上面嵌了 5 組內建劇本（沒有 scenarios.json 也能玩）
 ├── scenarios.json          劇本資料，前端優先讀這份
+├── strategies.json         電腦對手的回測結果，結算頁讀這份
 ├── generate_scenarios.py   產生劇本的腳本
+├── stocklab/               Python 分析工具（只用內建模組）
+│   ├── indicators.py       技術指標：均線、EMA、RSI、KD、MACD、最大回撤、直線擬合
+│   ├── prices.py           下載日線（FinMind、CSV、yfinance）
+│   ├── account.py          交易帳戶，規則和 app.js 完全一樣
+│   ├── scenario.py         讀劇本；MarketView 只給策略看今天以前的 K 線
+│   ├── strategies.py       六種電腦對手和一個作弊仔
+│   ├── backtest.py         回測引擎，輸出 strategies.json 和 reports/
+│   └── finder.py           自動找有戲劇性的 20 天、判斷型態
+├── tests/                  單元測試（python -m unittest）
+├── reports/                回測報告、CSV 和 SVG 圖表
 ├── og-image.png            連結預覽圖
 ├── lookup.html             舊版「看懂台股」查詢工具
 ├── apps-script/game-backend.gs  遊戲後端：使用紀錄和排名，綁在「台股生存戰｜數據後台」試算表
 ├── apps-script/Code.gs     查詢工具後端（lookup.html 用）
 └── README.md
 ```
+
+## Python 分析工具
+
+`stocklab` 是這個專題的 Python 部分，全部只用 Python 內建模組，Windows 不用另外裝套件。在專案資料夾執行：
+
+```bash
+python -m stocklab.backtest      # 回測所有劇本，更新 strategies.json 和 reports/
+python -m stocklab.finder --check                                     # 檢查型態判斷和人工標記對不對得上
+python -m stocklab.finder --code 2330 --name 台積電 --from 2019-01-01 --to 2024-12-31   # 找新劇本
+python -m unittest -v            # 跑單元測試
+```
+
+**回測。** `account.py` 把 app.js 的交易規則一條一條搬過來：手續費、最低 20 元、交易稅、2.5 倍槓桿、融券放空的額度、20 萬爆倉線，連賣一半時只剩 1 股會直接出清這種細節都一樣，所以電腦和玩家是在同一套規則下比。策略每天只拿得到 `MarketView`，看不到明天的 K 線；測試裡會把未來的 K 線亂改，確認正常策略的交易完全沒變，同一個測試也確認得出作弊仔會被影響。
+
+電腦對手有抱著不動、均線交叉、KD 交叉、RSI 抄底摸頭、突破追價。另外每組劇本、每種模式各跑 1000 隻亂按的猴子，把報酬率存成 5% 一格的分位數，結算頁內插算出你贏過幾成。前端的 `beatRatio` 和 Python 的 `beat_ratio` 是同一個算法，200 組隨機數字比對過結果完全一樣。
+
+報告在 `reports/backtest.md`，有平均報酬、中位數、最大回撤、勝率、年化夏普值和各劇本明細；`backtest.csv` 是每一局的原始結果，`avg_return_*.svg` 是不靠 matplotlib、直接寫 SVG 畫的長條圖。
+
+**找劇本。** `finder.py` 在一檔股票好幾年的日線裡，把每個可能的起點都切成 15 天暖身加 20 天遊戲，算總漲跌、最大回撤、最大漲幅、最低點落在第幾天、對數價格的最小平方法直線 R²、每日漲跌的標準差、大波動天數，判斷是 V 型反轉、倒 V、大漲、大跌還是盤整，再用戲劇性分數挑出互不重疊的前幾名，印出可以直接貼進 `CATALOG` 的那一行。拿現有 11 組劇本對答案，有 9 組和人工標記落在同一大類；另外兩組是人工標記看的是比 20 天更長的區間。
+
+**重構。** `generate_scenarios.py` 原本自己算指標，現在改成呼叫 `stocklab.indicators`，下載股價的函式也搬到 `stocklab/prices.py`，指標的算法只剩一份。重構前後用 120 天的資料逐筆比對過，輸出完全一樣。
 
 ## 產生劇本
 
@@ -70,6 +103,7 @@ python generate_scenarios.py --embed app.js
 
 ## 更新紀錄
 
+- 2026-12-01：新增 Python 分析工具 stocklab：策略回測引擎、自動找劇本、28 個單元測試；結算頁多了電腦對手
 - 2026-12-01：遊戲改用獨立的後台試算表（含數據總覽、每日趨勢、遊玩分析），新增匿名訪客代號，舊紀錄已搬過去
 - 2026-11-30：劇本從 5 組增加到 11 組，新增的 6 組也改成手寫快訊和揭曉文字
 - 2026-11-30：`generate_scenarios.py` 改成不需要 pandas 和 yfinance，預設從 FinMind 抓股價

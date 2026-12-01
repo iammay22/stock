@@ -380,6 +380,46 @@ function toggleDrawer(){
   requestAnimationFrame(resize);
 }
 
+/* ============ 電腦對手（strategies.json 由 python -m stocklab.backtest 產生） ============ */
+let BOTS = null;
+async function loadBots(){
+  try {
+    const r = await fetch('strategies.json', { cache: 'no-cache' });
+    if(r.ok) BOTS = await r.json();
+  } catch { /* 沒有就不顯示這一區 */ }
+}
+// 猴子報酬的分位數是 0%、5% … 100%，用內插算出贏過幾成（和 Python 的 beat_ratio 同一個算法）
+function beatRatio(ret, qs){
+  if(ret <= qs[0]) return 0;
+  if(ret >= qs[qs.length - 1]) return 100;
+  const step = 100 / (qs.length - 1);
+  for(let i = 1; i < qs.length; i++){
+    if(ret <= qs[i]){
+      const span = qs[i] - qs[i - 1];
+      return (i - 1 + (span ? (ret - qs[i - 1]) / span : 1)) * step;
+    }
+  }
+  return 100;
+}
+function renderBots(R){
+  const box = $('#bots');
+  const row = BOTS && BOTS.results && BOTS.results[R.sc.id] && BOTS.results[R.sc.id][R.mode];
+  if(!row){ box.hidden = true; return; }
+  const list = BOTS.strategies.filter(s => s.key !== 'oracle' && row[s.key] != null);
+  const won = list.filter(s => R.ret > row[s.key]).length;
+  $('#botHead').textContent = `贏了 ${won} / ${list.length} 個`;
+  $('#botList').innerHTML = list.map(s => {
+    const v = row[s.key], win = R.ret > v;
+    return `<li class="bot${win ? ' won' : ''}"><span class="bm"><b>${s.name}</b><small>${s.desc}</small></span>`
+      + `<span class="bv num ${cls(v)}">${pctText(v, 1)}</span><i>${win ? '贏' : '輸'}</i></li>`;
+  }).join('');
+  const notes = [];
+  if(row.monkey) notes.push(`你贏過 ${Math.round(beatRatio(R.ret, row.monkey))}% 的亂按猴子（${BOTS.monkeys} 隻）`);
+  if(row.oracle != null) notes.push(`偷看明天漲跌的作弊仔最多賺 ${pctText(row.oracle, 1)}`);
+  $('#botNote').textContent = notes.join('，') + (notes.length ? '。' : '');
+  box.hidden = false;
+}
+
 /* ============ 結算 ============ */
 function judge(ret, bh){
   const n = S.trades.length, wr = S.closed ? S.wins / S.closed : 0;
@@ -430,6 +470,7 @@ function finish(){
   ].map(([k, v]) => `<div class="stat"><b>${v}</b>${k}</div>`).join('');
   $('#endStory').textContent = sc.story || '這段是真實歷史走勢，快訊是依走勢改寫的遊戲劇情。';
   render();
+  renderBots(lastResult);
   fillSocial();
   setTimeout(() => { $('#toast').className = 'toast'; openModal('endModal'); }, S.busted ? 700 : 450);
 }
@@ -761,6 +802,7 @@ function updateSoundBtn(){ $('#soundBtn').textContent = sfx.on ? '🔊' : '🔇'
 /* ============ 開始 ============ */
 (async function boot(){
   bind(); updateSoundBtn();
+  loadBots();
   await loadScenarios();
   if(!POOL.length){ $('#newsTitle').textContent = '劇本載入失敗，請重新整理'; return; }
   // 開場前先放一局在背景，畫面不會空空的
